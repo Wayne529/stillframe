@@ -272,19 +272,60 @@ export function Inspector({
             />
           </label>
           <hr />
+          <h4>基础光影与色彩</h4>
           {(
-            ['exposure', 'contrast', 'highlights', 'shadows', 'temperature', 'saturation'] as const
-          ).map((key, i) => (
+            [
+              ['exposure', '曝光 EV', -2, 2, 0.05],
+              ['contrast', '对比度', -100, 100, 1],
+              ['highlights', '高光', -100, 100, 1],
+              ['shadows', '阴影', -100, 100, 1],
+              ['temperature', '色温', -100, 100, 1],
+              ['tint', '色调（绿 ↔ 品红）', -100, 100, 1],
+              ['vibrance', '自然饱和度', -100, 100, 1],
+              ['saturation', '饱和度', -100, 100, 1],
+            ] as const
+          ).map(([key, label, min, max, step]) => (
             <label className="range-field" key={key}>
-              {['曝光 EV', '对比度', '高光', '阴影', '色温', '饱和度'][i]}
-              <span>{d!.adjustments[key]}</span>
+              {label}
+              <span>{d!.adjustments[key] ?? 0}</span>
               <input
                 aria-label={key}
                 type="range"
-                min={key === 'exposure' ? -2 : -100}
-                max={key === 'exposure' ? 2 : 100}
-                step={key === 'exposure' ? 0.05 : 1}
-                value={d!.adjustments[key]}
+                min={min}
+                max={max}
+                step={step}
+                value={d!.adjustments[key] ?? 0}
+                onPointerDown={beginSlider}
+                onPointerUp={finishSlider}
+                onPointerCancel={finishSlider}
+                onBlur={finishSlider}
+                onChange={(e) =>
+                  adjust((doc) => {
+                    doc.adjustments[key] = +e.target.value;
+                  })
+                }
+              />
+            </label>
+          ))}
+          <hr />
+          <h4>胶片质感</h4>
+          {(
+            [
+              ['fade', '黑位褪色', 0, 100, 1],
+              ['grain', '胶片颗粒', 0, 100, 1],
+              ['vignette', '自然暗角', -100, 100, 1],
+            ] as const
+          ).map(([key, label, min, max, step]) => (
+            <label className="range-field" key={key}>
+              {label}
+              <span>{d!.adjustments[key] ?? 0}</span>
+              <input
+                aria-label={key}
+                type="range"
+                min={min}
+                max={max}
+                step={step}
+                value={d!.adjustments[key] ?? 0}
                 onPointerDown={beginSlider}
                 onPointerUp={finishSlider}
                 onPointerCancel={finishSlider}
@@ -303,6 +344,7 @@ export function Inspector({
               s.change((doc) => {
                 doc.adjustments = { ...neutral };
                 doc.filter = 'original';
+                doc.strength = 100;
               })
             }
           >

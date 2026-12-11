@@ -46,7 +46,7 @@ function Element({
 }: {
   node: SceneNode;
   photo: Photo;
-  bitmap?: ImageBitmap;
+  bitmap?: CanvasImageSource & { width: number; height: number };
   onSelect: () => void;
 }) {
   const logoUrl =
@@ -194,11 +194,13 @@ function Element({
 export function CanvasEditor({
   photo,
   theme,
+  compareOriginal = false,
   onStatus,
   onNodeSelect,
 }: {
   photo: Photo;
   theme: string;
+  compareOriginal?: boolean;
   onStatus: (s: string) => void;
   onNodeSelect?: () => void;
 }) {
@@ -209,6 +211,7 @@ export function CanvasEditor({
     [width, setWidth] = useState(800),
     [height, setHeight] = useState(650),
     [bitmap, setBitmap] = useState<ImageBitmap>(),
+    [originalImg, setOriginalImg] = useState<HTMLImageElement>(),
     [fontTick, fontUpdate] = useState(0),
     [backdrop, setBackdrop] = useState<HTMLCanvasElement>();
   const { selectedId, select } = useStore();
@@ -226,6 +229,17 @@ export function CanvasEditor({
       .then(() => fontUpdate((t) => t + 1))
       .catch(() => onStatus('字体加载失败，请刷新后重试'));
   }, []);
+  useEffect(() => {
+    let disposed = false;
+    const im = new Image();
+    im.onload = () => {
+      if (!disposed) setOriginalImg(im);
+    };
+    im.src = photo.url;
+    return () => {
+      disposed = true;
+    };
+  }, [photo.url]);
   useEffect(() => {
     let alive = true;
     let current: ImageBitmap | undefined;
@@ -267,8 +281,9 @@ export function CanvasEditor({
     },
     [],
   );
+  const activeBitmap = compareOriginal && originalImg ? originalImg : bitmap;
   useEffect(() => {
-    if (!bitmap || d.template !== 'blur') {
+    if (!activeBitmap || d.template !== 'blur') {
       setBackdrop(undefined);
       return;
     }
@@ -277,12 +292,12 @@ export function CanvasEditor({
     canvas.height = d.height;
     const ctx = canvas.getContext('2d')!;
     ctx.filter = 'blur(25px)';
-    ctx.drawImage(bitmap, -40, -40, d.width + 80, d.height + 80);
+    ctx.drawImage(activeBitmap, -40, -40, d.width + 80, d.height + 80);
     ctx.filter = 'none';
     ctx.fillStyle = '#18202466';
     ctx.fillRect(0, 0, d.width, d.height);
     setBackdrop(canvas);
-  }, [bitmap, d.template, d.width, d.height]);
+  }, [activeBitmap, d.template, d.width, d.height]);
   const fit = Math.max(0.001, Math.min((width - 8) / d.width, (height - 8) / d.height));
   const zoom = fit * magnification;
   function changeZoom(value: number) {
@@ -326,7 +341,7 @@ export function CanvasEditor({
                   key={n.id}
                   node={n}
                   photo={photo}
-                  bitmap={bitmap}
+                  bitmap={activeBitmap}
                   onSelect={() => {
                     select(n.id);
                     onNodeSelect?.();

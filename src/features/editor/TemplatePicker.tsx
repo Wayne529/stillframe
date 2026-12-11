@@ -22,7 +22,7 @@ export function TemplatePicker({
   useEffect(() => {
     let disposed = false;
     setStatus('正在生成布局预览…');
-    // One filtered proxy is shared by all six thumbnails. Never decode six full-size originals.
+    // Share one filtered proxy across all template thumbnails.
     void (async () => {
       let image: ImageBitmap | undefined;
       let logo: ImageBitmap | undefined;

@@ -2,6 +2,7 @@ import { cameraLogo } from '../domain/brands';
 import { expose, transfer } from 'comlink';
 import ExifReader from 'exifreader';
 import { tone, type SceneDocument, type Metadata, type ExportSettings } from '../domain/model';
+import { neutralAdjustments, resolveGrade } from '../domain/filters';
 import { filtered } from '../engine/gpu';
 import { compose } from '../engine/compose';
 let fontPromise: Promise<void> | undefined;
@@ -85,6 +86,20 @@ const api = {
       const { canvas, backend } = await filtered(b, tone(d));
       const image = canvas.transferToImageBitmap();
       return transfer({ image, backend }, [image]);
+    } finally {
+      b.close();
+    }
+  },
+  async thumbnails(file: File, filterIds: string[]) {
+    const b = await bitmap(file, 220);
+    try {
+      const entries: { id: string; blob: Blob }[] = [];
+      for (const id of filterIds) {
+        const { canvas } = await filtered(b, resolveGrade(neutralAdjustments, id, 100));
+        const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
+        entries.push({ id, blob });
+      }
+      return entries;
     } finally {
       b.close();
     }

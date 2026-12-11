@@ -33,7 +33,9 @@ import {
   reflow,
   templates,
   filters,
+  filterCategories,
   documentSchema,
+  type FilterCategory,
   type Photo,
   type SceneDocument,
   type SceneNode,
@@ -42,7 +44,7 @@ import {
 } from './domain/model';
 import { cameraLogo, matchBrand } from './domain/brands';
 import { newId } from './domain/id';
-import { validatePhoto } from './features/photos/validate-photo';
+import { validatePhoto, isRawFilename, PHOTO_ACCEPT } from './features/photos/validate-photo';
 import { imageWorker } from './workers/client';
 const CanvasEditor = lazy(() =>
   import('./features/editor/CanvasEditor').then((m) => ({ default: m.CanvasEditor })),
@@ -53,6 +55,7 @@ import type { Job } from './features/export/export-service';
 import styles from './styles/App.module.less';
 import { Inspector } from './features/editor/Inspector';
 import { TemplatePicker } from './features/editor/TemplatePicker';
+import { TemplateSample } from './features/editor/TemplateSample';
 export default function App() {
   const s = useStore(),
     p = s.photos.find((p) => p.id === s.activeId),
@@ -81,6 +84,12 @@ export default function App() {
     [infoOpen, setInfoOpen] = useState(false),
     [jobs, setJobs] = useState<Job[]>([]),
     [exporting, setExporting] = useState(false),
+    [filterCategory, setFilterCategory] = useState<FilterCategory>('all'),
+    [filterThumbs, setFilterThumbs] = useState<{ key: string; urls: Record<string, string> }>({
+      key: '',
+      urls: {},
+    }),
+    [compareOriginal, setCompareOriginal] = useState(false),
     [settings, setSettings] = useState<ExportSettings>({
       format: 'image/jpeg',
       quality: 0.92,
@@ -148,6 +157,43 @@ export default function App() {
     return () => clearTimeout(t);
   }, [s.photos]);
   useEffect(() => {
+    if (panel !== 'filters' || !p) return;
+    const key = `${p.id}:${p.fingerprint}`;
+    if (filterThumbs.key === key) return;
+    let alive = true;
+    const ids = filters.filter((f) => f.id !== 'original').map((f) => f.id);
+    imageWorker
+      .thumbnails(p.file, ids)
+      .then((entries) => {
+        if (!alive) return;
+        const next: Record<string, string> = {};
+        for (const { id, blob } of entries) next[id] = URL.createObjectURL(blob);
+        setFilterThumbs((old) => {
+          Object.values(old.urls).forEach((u) => URL.revokeObjectURL(u));
+          return { key, urls: next };
+        });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [panel, p?.id, p?.fingerprint, p?.file, filterThumbs.key]);
+  useEffect(() => {
+    function keydown(e: KeyboardEvent) {
+      if ((e.target as HTMLElement)?.closest('input,textarea,select,[role=dialog]')) return;
+      if (e.key === '\\') setCompareOriginal(true);
+    }
+    function keyup(e: KeyboardEvent) {
+      if (e.key === '\\') setCompareOriginal(false);
+    }
+    window.addEventListener('keydown', keydown);
+    window.addEventListener('keyup', keyup);
+    return () => {
+      window.removeEventListener('keydown', keydown);
+      window.removeEventListener('keyup', keyup);
+    };
+  }, []);
+  useEffect(() => {
     function keyboard(e: KeyboardEvent) {
       if ((e.target as HTMLElement)?.closest('input,textarea,select,[role=dialog]')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -175,6 +221,16 @@ export default function App() {
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
   }, [node, s]);
+  async function preparePhoto(file: File) {
+    if (isRawFilename(file.name)) {
+      notify(`正在本地解码 RAW：${file.name}…`);
+      const { decodeRawFile } = await import('./features/photos/raw-decoder');
+      return decodeRawFile(file);
+    }
+    const result = await imageWorker.inspect(file);
+    if (result.width * result.height > 32e6) throw Error('单张不能超过 3200 万像素');
+    return { file, ...result };
+  }
   async function importFiles(files: File[], template = pendingTemplate) {
     if (busy || exporting) return;
     const remaining = 50 - s.photos.length;
@@ -195,24 +251,24 @@ export default function App() {
           added.some((p) => p.fingerprint === fingerprint)
         )
           continue;
-        const result = await imageWorker.inspect(file);
-        if (result.width * result.height > 32e6) throw Error('单张不能超过 3200 万像素');
+        const prepared = await preparePhoto(file);
         const draft = await db.drafts.where('fingerprint').equals(fingerprint).first();
         const restored = draft ? documentSchema.safeParse(draft.document) : null;
         const document = selectedTemplate
-          ? createDocument(result.width, result.height, selectedTemplate)
+          ? createDocument(prepared.width, prepared.height, selectedTemplate)
           : restored?.success
             ? restored.data
             : style
-              ? reflow(style, result.width, result.height)
-              : createDocument(result.width, result.height, template);
+              ? reflow(style, prepared.width, prepared.height)
+              : createDocument(prepared.width, prepared.height, template);
         added.push({
           id: draft?.id || newId(),
-          file,
-          url: URL.createObjectURL(file),
-          ...result,
-          originalMetadata: { ...result.metadata },
-          metadata: (draft?.metadata as Metadata) || result.metadata,
+          file: prepared.file,
+          url: URL.createObjectURL(prepared.file),
+          width: prepared.width,
+          height: prepared.height,
+          originalMetadata: { ...prepared.metadata },
+          metadata: (draft?.metadata as Metadata) || prepared.metadata,
           document,
           fingerprint,
         });
@@ -242,9 +298,8 @@ export default function App() {
       const current = useStore.getState();
       if (current.photos.some((v) => v.id !== targetId && v.fingerprint === fingerprint))
         throw Error('这张照片已在队列中，请点击底部缩略图切换照片');
-      const result = await imageWorker.inspect(file);
-      if (result.width * result.height > 32e6) throw Error('单张不能超过 3200 万像素');
-      if (useStore.getState().replacePhoto(targetId, { file, fingerprint, ...result })) {
+      const prepared = await preparePhoto(file);
+      if (useStore.getState().replacePhoto(targetId, { fingerprint, ...prepared })) {
         setJobs([]);
         notify('已替换当前照片，样式已保留，EXIF 已重新读取 · 可撤销');
       }
@@ -424,7 +479,7 @@ export default function App() {
         data-testid="add-photos-input"
         hidden
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={PHOTO_ACCEPT}
         multiple
         onChange={(e) => void importFiles(Array.from(e.target.files || []))}
       />
@@ -433,7 +488,7 @@ export default function App() {
         data-testid="replace-photo-input"
         hidden
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={PHOTO_ACCEPT}
         onChange={(e) => void replaceCurrentPhoto(e.target.files?.[0])}
       />
       <input
@@ -569,23 +624,31 @@ export default function App() {
                       key={t.id}
                       onClick={() => chooseTemplate(t.id)}
                     >
-                      <div className={`${styles.cardVisual} ${styles[`template_${t.id}`]}`}>
-                        <div className={styles.samplePaper}>
-                          <img
-                            src={`/demo/${['mist', 'coast', 'dusk'][i % 3]}.jpg`}
-                            alt={`${t.name}效果参考`}
-                          />
-                          <div className={styles.sampleCaption}>
-                            <b>
-                              <img
-                                className={styles.sampleBrand}
-                                src={`/brands/${['nikon-yellow', 'fujifilm', 'canon', 'leica', 'hasselblad', 'sony'][i]}.png`}
-                                alt={`${['尼康', '富士', '佳能', '徕卡', '哈苏', '索尼'][i]} Logo 示例`}
-                              />
-                            </b>
-                            <span>35mm · ƒ/2.8 · 1/250s · ISO 100</span>
+                      <div className={`${styles.cardVisual} ${styles[`template_${t.id}`] ?? ''}`}>
+                        {i < 6 ? (
+                          <div className={styles.samplePaper}>
+                            <img
+                              src={`/demo/${['mist', 'coast', 'dusk'][i % 3]}.jpg`}
+                              alt={`${t.name}效果参考`}
+                            />
+                            <div className={styles.sampleCaption}>
+                              <b>
+                                <img
+                                  className={styles.sampleBrand}
+                                  src={`/brands/${['nikon-yellow', 'fujifilm', 'canon', 'leica', 'hasselblad', 'sony'][i]}.png`}
+                                  alt={`${['尼康', '富士', '佳能', '徕卡', '哈苏', '索尼'][i]} Logo 示例`}
+                                />
+                              </b>
+                              <span>35mm · ƒ/2.8 · 1/250s · ISO 100</span>
+                            </div>
                           </div>
-                        </div>
+                        ) : (
+                          <TemplateSample
+                            template={t.id}
+                            src={`/demo/${['mist', 'coast', 'dusk'][i % 3]}.jpg`}
+                            label={`${t.name}效果参考`}
+                          />
+                        )}
                       </div>
                       <h3>
                         {t.name}
@@ -609,7 +672,7 @@ export default function App() {
               ? `已选「${templates.find((t) => t.id === pendingTemplate)?.name}」`
               : '从一张照片开始。'}
           </h1>
-          <p>拖入 JPG、PNG 或 WebP，自动读取拍摄信息。照片始终留在你的设备上。</p>
+          <p>拖入 JPG、PNG、WebP 或相机 RAW（ARW / CR3 / NEF / RAF / DNG 等），自动读取拍摄信息。照片始终留在你的设备上。</p>
           <div>
             <button className="primary" onClick={() => input.current?.click()} disabled={busy}>
               <Upload size={16} />
@@ -652,35 +715,60 @@ export default function App() {
             <p className="hint">
               {panel === 'templates'
                 ? '选择喜欢的画面布局，点击即可应用。'
-                : '选中元素，拖动或拉动边角调整。'}
+                : panel === 'filters'
+                  ? '精选日系、风景、胶片与黑白配方，可在右侧精调强度与质感。'
+                  : '选中元素，拖动或拉动边角调整。'}
             </p>
             {panel === 'templates' ? (
               <TemplatePicker photo={p} onChoose={chooseTemplate} />
             ) : panel === 'filters' ? (
-              <div className={styles.filterList}>
-                {filters.map((f) => (
-                  <button
-                    key={f.id}
-                    className={d!.filter === f.id ? styles.chosen : ''}
-                    aria-pressed={d!.filter === f.id}
-                    onClick={() => s.change((doc) => (doc.filter = f.id))}
-                  >
-                    <img
-                      src={p.url}
-                      alt=""
-                      style={{
-                        filter:
-                          f.id === 'silver'
-                            ? 'grayscale(1)'
-                            : f.id === 'warm'
-                              ? 'sepia(.25)'
-                              : 'none',
-                      }}
-                    />
-                    <span>{f.name}</span>
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className={styles.filterTabs} role="tablist" aria-label="滤镜分类">
+                  {filterCategories.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={filterCategory === c.id}
+                      className={filterCategory === c.id ? styles.activeTab : ''}
+                      onClick={() => setFilterCategory(c.id)}
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+                <div className={styles.filterList}>
+                  {filters
+                    .filter(
+                      (f) =>
+                        filterCategory === 'all' ||
+                        f.id === 'original' ||
+                        f.category === filterCategory,
+                    )
+                    .map((f) => {
+                      const thumbUrl =
+                        f.id === 'original'
+                          ? p.url
+                          : filterThumbs.key === `${p.id}:${p.fingerprint}`
+                            ? filterThumbs.urls[f.id] || p.url
+                            : p.url;
+                      return (
+                        <button
+                          key={f.id}
+                          className={d!.filter === f.id ? styles.chosen : ''}
+                          aria-pressed={d!.filter === f.id}
+                          onClick={() => s.change((doc) => (doc.filter = f.id))}
+                        >
+                          <img src={thumbUrl} alt="" />
+                          <div className={styles.filterMeta}>
+                            <span>{f.name}</span>
+                            <small>{f.subtitle}</small>
+                          </div>
+                        </button>
+                      );
+                    })}
+                </div>
+              </>
             ) : (
               <>
                 <div className={styles.layerHeading}>
@@ -812,6 +900,19 @@ export default function App() {
               </div>
               <div>
                 <button
+                  type="button"
+                  className={styles.compareBtn}
+                  aria-pressed={compareOriginal}
+                  title="按住查看原图（快捷键 \）"
+                  onPointerDown={() => setCompareOriginal(true)}
+                  onPointerUp={() => setCompareOriginal(false)}
+                  onPointerLeave={() => setCompareOriginal(false)}
+                  onPointerCancel={() => setCompareOriginal(false)}
+                >
+                  <Eye size={14} />
+                  {compareOriginal ? '原图' : '对比原图'}
+                </button>
+                <button
                   className="icon-button"
                   aria-label="撤销"
                   disabled={!s.past.length || busy || exporting}
@@ -835,6 +936,7 @@ export default function App() {
                 key={p.id}
                 photo={p}
                 theme={theme}
+                compareOriginal={compareOriginal}
                 onStatus={setPreviewStatus}
                 onNodeSelect={() => {
                   if (panel !== 'layout' && panel !== 'branding') navigate('/editor?panel=layout');

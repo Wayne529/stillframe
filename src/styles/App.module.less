@@ -475,30 +475,90 @@
   padding-top: 16px;
   border-top: 1px solid var(--line);
 }
+.filterTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 18px;
+  button {
+    padding: 5px 10px;
+    font-size: 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    &:hover {
+      color: var(--ink);
+      border-color: var(--subtle);
+    }
+  }
+  .activeTab {
+    background: var(--soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
 .filterList {
-  margin-top: 26px;
+  margin-top: 16px;
   display: grid;
-  gap: 14px;
+  gap: 12px;
+  max-height: calc(100vh - 360px);
+  overflow-y: auto;
+  padding-right: 4px;
   button {
     display: block;
     text-align: left;
     padding: 7px;
     img {
       width: 100%;
-      height: 95px;
+      height: 92px;
       object-fit: cover;
       border-radius: 3px;
-    }
-    span {
-      font-size: 11px;
       display: block;
-      padding: 10px 4px 4px;
+    }
+  }
+  .filterMeta {
+    padding: 8px 4px 2px;
+    span {
+      font-size: 11.5px;
+      font-weight: 500;
+      display: block;
+    }
+    small {
+      display: block;
+      margin-top: 3px;
+      font-size: 9.5px;
+      color: var(--muted);
+      line-height: 1.4;
     }
   }
   .chosen {
     border-color: var(--accent);
     background: var(--soft);
     color: var(--accent);
+    small {
+      color: var(--accent);
+      opacity: 0.8;
+    }
+  }
+}
+.compareBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 11px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  user-select: none;
+  &:hover,
+  &[aria-pressed='true'] {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--soft);
   }
 }
 .metadataFields {

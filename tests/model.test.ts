@@ -108,3 +108,134 @@ describe('switching frames in one editing session', () => {
     expect(current.template).toBe('classic');
   });
 });
+
+describe('professional color grading and filter presets', () => {
+  it('parses legacy 6-field adjustments with zero defaults for new fields', () => {
+    const d = createDocument(1000, 800);
+    const legacy = {
+      ...d,
+      adjustments: {
+        exposure: 0.2,
+        contrast: 10,
+        highlights: -15,
+        shadows: 12,
+        temperature: 5,
+        saturation: -8,
+      },
+    };
+    const parsed = documentSchema.safeParse(legacy);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.adjustments.tint).toBe(0);
+      expect(parsed.data.adjustments.vibrance).toBe(0);
+      expect(parsed.data.adjustments.fade).toBe(0);
+      expect(parsed.data.adjustments.grain).toBe(0);
+      expect(parsed.data.adjustments.vignette).toBe(0);
+    }
+  });
+
+  it('applies Japanese airy fade and cool shadow split-toning while preserving alpha', () => {
+    const d = createDocument(100, 100);
+    d.filter = 'jp-air';
+    d.strength = 100;
+    const black = new Uint8ClampedArray([0, 0, 0, 200]);
+    const out = transformPixels(black, tone(d), 1, 1, 0);
+    expect(out[3]).toBe(200);
+    // Lifted black (fade) + cool cyan/blue shadow bias => blue > red and > 0
+    expect(out[2]).toBeGreaterThan(out[0]);
+    expect(out[0]).toBeGreaterThan(0);
+  });
+
+  it('applies landscape clear blue-sky darkening and monochrome channel mixing', () => {
+    const sky = new Uint8ClampedArray([70, 140, 220, 255]);
+    const dClear = createDocument(100, 100);
+    dClear.filter = 'ls-clear';
+    const outClear = transformPixels(new Uint8ClampedArray(sky), tone(dClear), 1, 1, 0);
+    expect(outClear[2]).toBeGreaterThan(outClear[0]);
+
+    const dSilver = createDocument(100, 100);
+    dSilver.filter = 'silver';
+    const outSilver = transformPixels(new Uint8ClampedArray(sky), tone(dSilver), 1, 1, 0);
+    // Monochrome output should have equal R/G/B channels
+    expect(outSilver[0]).toBe(outSilver[1]);
+    expect(outSilver[1]).toBe(outSilver[2]);
+  });
+
+  it('darkens image corners more than center when vignette is positive', () => {
+    const d = createDocument(10, 10);
+    d.adjustments.vignette = 80;
+    // 3x3 uniform mid-gray image
+    const pixels = new Uint8ClampedArray(3 * 3 * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = 160;
+      pixels[i + 1] = 160;
+      pixels[i + 2] = 160;
+      pixels[i + 3] = 255;
+    }
+    const out = transformPixels(pixels, tone(d), 3, 3, 0);
+    const corner = out[0];
+    const center = out[(1 * 3 + 1) * 4];
+    expect(center).toBeGreaterThan(corner);
+  });
+});
+
+describe('RAW format validation and decoding helpers', () => {
+  it('recognizes major camera RAW headers and rejects spoofed extensions', async () => {
+    const { hasRawHeader, isRawFilename } = await import('../src/features/photos/validate-photo');
+    expect(isRawFilename('DSC01234.ARW')).toBe(true);
+    expect(isRawFilename('IMG_0001.cr3')).toBe(true);
+    expect(isRawFilename('DSCF0001.RAF')).toBe(true);
+    expect(isRawFilename('photo.jpg')).toBe(false);
+
+    // TIFF little-endian (ARW/DNG/NEF/CR2)
+    expect(hasRawHeader(new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe(
+      true,
+    );
+    // Canon CR3 (ftypcrx)
+    const cr3 = new Uint8Array(16);
+    cr3.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x63, 0x72, 0x78, 0x20]);
+    expect(hasRawHeader(cr3)).toBe(true);
+    // Fujifilm RAF
+    const raf = new Uint8Array(16);
+    'FUJIFILMCCD-RAW'.split('').forEach((ch, i) => (raf[i] = ch.charCodeAt(0)));
+    expect(hasRawHeader(raf)).toBe(true);
+    // Plain text spoofed as .arw
+    expect(hasRawHeader(new Uint8Array([0x68, 0x65, 0x6c, 0x6c, 0x6f, 0, 0, 0, 0, 0, 0, 0]))).toBe(
+      false,
+    );
+  });
+
+  it('maps LibRaw metadata and converts 3-channel RGB pixels to RGBA', async () => {
+    const { mapRawMetadata, rawPixelsToRgba } = await import('../src/features/photos/raw-decoder');
+    const meta = mapRawMetadata({
+      camera_make: 'FUJIFILM',
+      camera_model: 'X-T5',
+      focal_len: 35,
+      aperture: 1.4,
+      shutter: 1 / 500,
+      iso_speed: 160,
+      timestamp: new Date(2026, 4, 10, 9, 5, 3),
+      lens: { Lens: 'XF35mmF1.4 R' } as any,
+    } as any);
+    expect(meta).toEqual({
+      make: 'FUJIFILM',
+      model: 'X-T5',
+      lens: 'XF35mmF1.4 R',
+      focal: '35',
+      aperture: '1.4',
+      shutter: '1/500',
+      iso: '160',
+      date: '2026:05:10 09:05:03',
+    });
+
+    const rgba = rawPixelsToRgba({
+      width: 2,
+      height: 1,
+      colors: 3,
+      bits: 8,
+      dataSize: 6,
+      data: new Uint8Array([10, 20, 30, 200, 150, 100]),
+    });
+    expect([...rgba]).toEqual([10, 20, 30, 255, 200, 150, 100, 255]);
+  });
+});
